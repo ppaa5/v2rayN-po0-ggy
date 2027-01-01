@@ -12,10 +12,10 @@ index d0d8fe2..aefe932 100644
 +po0-ggy.cache.json*
 diff --git a/PO0-GGY.md b/PO0-GGY.md
 new file mode 100644
-index 0000000..41e1870
+index 0000000..dd422dd
 --- /dev/null
 +++ b/PO0-GGY.md
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,52 @@
 +# v2rayN · po0 / GGY 独立更新版
 +
 +社区修改版，非 v2rayN 官方发行。基于 [2dust/v2rayN](https://github.com/2dust/v2rayN/commit/565b03df92254412a9365bee3c4d6cc8fbd334c6)，参照 [po0-clash v9 的加白逻辑](https://github.com/yuuuki-creation/po0-clash/blob/3269fea3747cd68384bb98815c90ad74bb86a0ce/mobile/lib/common/po0_whitelist.dart) 用 C# 移植。客户端沿用 GPL-3.0。内核和数据来自上游发行包 [2dust/v2rayN-core-bin](https://github.com/2dust/v2rayN-core-bin/tree/8f49772a9dd37b3e1c9d7806988c491eaf466d3b)，各自遵循原许可证。构建包没有开发者签名或 Apple 公证。
@@ -25,6 +25,8 @@ index 0000000..41e1870
 +请先从托盘退出旧客户端并备份配置。将独立更新版解压到新目录。Windows 便携版把旧目录中的 **guiConfigs 文件夹** 和 **po0-ggy.private.json 文件** 一起复制到新版 v2rayN.exe 旁，再启动新版。使用系统应用数据目录的用户沿用原数据位置即可。不要混用新旧程序文件或同时启动两个版本。升级会保留之前的自动加白开关和账户信息。
 +
 +## 主页流量与 HTTP 468
++
++- 主页工具栏的加白和流量共用一个按钮。加白详情默认隐藏当前出口、白名单和移出记录中的 IP。点「显示 IP」可临时查看，切换条目或重新打开窗口后自动隐藏。此功能只影响界面显示，不改变加白请求。
 +
 +- 主页默认显示第一条填有流量查询链接的 GGY 账户。点击主页流量或「加白」进入管理页。选择要显示的账户并勾选「在主页显示流量」，取消勾选即可隐藏。没有成功记录时显示「待查询」或「暂无数据」。
 +- 点击「刷新流量」只查询所选账户。两次查询至少间隔 30 秒。「查询状态」和「立即加白」不触发流量查询。开启「自动加白」后默认每 5 分钟自动查询一次。点击详情底部的「流量每 5 分钟更新」可修改为 1–1440 分钟，对所有 GGY 账户生效。
@@ -112,10 +114,10 @@ index b7adc34..4027a53 100644
          };
 diff --git a/v2rayN/ServiceLib.Tests/Services/WhitelistTests.cs b/v2rayN/ServiceLib.Tests/Services/WhitelistTests.cs
 new file mode 100644
-index 0000000..5cbf1aa
+index 0000000..e50dbef
 --- /dev/null
 +++ b/v2rayN/ServiceLib.Tests/Services/WhitelistTests.cs
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,322 @@
 +using ServiceLib.Services.Whitelist;
 +using ServiceLib.Tests.CoreConfig;
 +
@@ -218,7 +220,20 @@ index 0000000..5cbf1aa
 +        await fake.Calls.Count.Should().BeEqualTo(1);
 +        var changed = await api.Check(Ggy(), false, null, default);
 +        await fake.Calls[2].Should().BeEqualTo("GET /ns/firewall/whitelist?token=write&slot=1");
-+        await changed.Status.Should().Contain("192.0.2.0/24");
++        await changed.Removed!.Should().BeEqualTo("192.0.2.0/24");
++        await changed.DisplayStatus().Contains("192.0.2").Should().BeFalse();
++        await changed.DisplayStatus(true).Should().Contain("192.0.2.0/24");
++    }
++
++    [Test]
++    [Arguments("192.0.2.23")]
++    [Arguments("198.51.100.0/24")]
++    [Arguments("2001:db8::/48")]
++    public async Task AddressesArePrivateByDefault(string address)
++    {
++        await WhitelistResult.DisplayAddress(address).Should().BeEqualTo("•••.•••.•••.•••");
++        await WhitelistResult.DisplayAddress(address, true).Should().BeEqualTo(address);
++        await WhitelistResult.DisplayAddress(null).Should().BeEqualTo("—");
 +    }
 +
 +    [Test]
@@ -786,17 +801,23 @@ index 0000000..3777834
 +}
 diff --git a/v2rayN/ServiceLib/Services/Whitelist/WhitelistApi.cs b/v2rayN/ServiceLib/Services/Whitelist/WhitelistApi.cs
 new file mode 100644
-index 0000000..323797e
+index 0000000..b12519d
 --- /dev/null
 +++ b/v2rayN/ServiceLib/Services/Whitelist/WhitelistApi.cs
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,185 @@
 +namespace ServiceLib.Services.Whitelist;
 +
 +public sealed record ListedRange(string Ip, int? Slot);
 +public sealed record WhitelistResult(string Status, string? Exit = null, string? List = null,
-+    bool? Confirmed = null, ListedRange[]? Ranges = null, int? Limit = null)
++    bool? Confirmed = null, ListedRange[]? Ranges = null, int? Limit = null, string? Removed = null)
 +{
 +    public DateTimeOffset Checked { get; } = DateTimeOffset.Now;
++
++    public static string DisplayAddress(string? address, bool reveal = false) =>
++        address == null ? "—" : reveal ? address : "•••.•••.•••.•••";
++
++    public string DisplayStatus(bool reveal = false) =>
++        Removed == null ? Status : $"{Status} · 移出 {DisplayAddress(Removed, reveal)}";
 +}
 +
 +public sealed class WhitelistApi(HttpClient http)
@@ -947,7 +968,7 @@ index 0000000..323797e
 +        var settled = write["action"]?.ToString() is "exists" or "covered";
 +        if (!settled && cidr == null) throw new FormatException();
 +        var removed = ValidIp(write["removed_cidr"]);
-+        return new((settled ? "已在白名单" : "已加白") + (removed == null ? "" : $" · 移出 {removed}"), cidr, Confirmed: true);
++        return new(settled ? "已在白名单" : "已加白", cidr, Confirmed: true, Removed: removed);
 +    }
 +
 +    public async Task<TrafficQuota> GetTraffic(string url, CancellationToken token)
@@ -1540,10 +1561,10 @@ index a676fb1..dc4659b 100644
          if (_config.GuiItem.EnableStatistics || _config.GuiItem.DisplayRealTimeSpeed)
 diff --git a/v2rayN/WhitelistWindow.cs b/v2rayN/WhitelistWindow.cs
 new file mode 100644
-index 0000000..899a20a
+index 0000000..288057e
 --- /dev/null
 +++ b/v2rayN/WhitelistWindow.cs
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,549 @@
 +using ServiceLib.Services.Whitelist;
 +#if WINDOWS
 +using System.Windows.Controls;
@@ -1606,6 +1627,8 @@ index 0000000..899a20a
 +        Set("Blue", "#1768DC", "#87BBFF");
 +        Set("Edge", "#C2D9FB", "#345786");
 +        Set("Green", "#057856", "#55DCAF");
++        Set("SwitchOn", "#06845E", "#10AF7C");
++        Set("SwitchOff", "#8595AC", "#63738D");
 +        Set("Mint", "#E5F7F0", "#153C35");
 +        Set("Orange", "#9A510B", "#FFC06E");
 +        Set("Amber", "#FFF2D8", "#493526");
@@ -1627,7 +1650,6 @@ index 0000000..899a20a
 +            await new WhitelistWindow(ViewModel!.Reload).ShowDialog(this);
 +#endif
 +        QuotaOpen.Click += Open;
-+        WhitelistQuick.Click += Open;
 +        _quotaTimer.Tick += (_, _) => UpdateQuotaHeader();
 +        SizeChanged += (_, _) => UpdateQuotaHeader();
 +        Closed += (_, _) => _quotaTimer.Stop();
@@ -1646,27 +1668,26 @@ index 0000000..899a20a
 +        var service = WhitelistService.Instance;
 +        var settings = service.Settings;
 +        var home = settings.Home;
-+        ShowPart(QuotaBox, home != null);
++        ShowPart(QuotaDetails, home != null);
 +#if WINDOWS
 +        var width = ActualWidth;
 +#else
 +        var width = Bounds.Width;
 +#endif
 +        ShowPart(WhitelistQuickLabel, width >= 970 || home == null);
-+        if (home == null) return;
-+
-+        var state = service.Usage(home.Id);
++        var state = home == null ? null : service.Usage(home.Id);
 +        var quota = state?.Quota;
 +        var old = state?.Stale(settings.TrafficMinutes) == true;
 +        var alert = state?.Error != null || old && quota != null;
 +        var fg = BrushOf(this, alert ? "Orange" : "Blue");
 +        QuotaBox.Background = BrushOf(this, alert ? "Amber" : "Tint");
 +        QuotaBox.BorderBrush = BrushOf(this, alert ? "Amber" : "Edge");
-+        QuotaIcon.Stroke = fg;
++        QuotaDivider.Background = QuotaIcon.Stroke = fg;
++        WhitelistQuickLabel.Foreground = fg;
 +        QuotaName.Foreground = QuotaText.Foreground = QuotaTime.Foreground = fg;
 +        ShowPart(QuotaName, width >= 1040);
-+        ShowPart(QuotaIcon, width >= 925);
-+        QuotaName.Text = (home.Name.StartsWith("未命名 ", StringComparison.Ordinal) ? "咕咕云" : home.Name)
++
++        QuotaName.Text = (home?.Name.StartsWith("未命名 ", StringComparison.Ordinal) == true ? "咕咕云" : home?.Name)
 +            + (quota == null ? "" : old ? " · 上次剩余" : " · 剩余");
 +        QuotaText.Text = quota?.Balance ?? (state?.Error != null ? "暂无数据" : "待查询");
 +        QuotaTime.Text = quota == null ? (state?.Error?.StartsWith("HTTP ") == true ? state.Error.Split('·')[0].Trim() : "") :
@@ -1674,7 +1695,7 @@ index 0000000..899a20a
 +        ShowPart(QuotaTime, alert && (width >= 940 || quota != null));
 +        ShowPart(QuotaMeter, !old && width >= 1160 && quota?.Percent != null);
 +        QuotaFill.Width = (quota?.Percent ?? 0) * 0.64;
-+        var tip = $"{home.Name} · 上次成功 {TrafficState.LocalTime(state?.Success)}" +
++        var tip = home == null ? "打开加白管理" : $"{home.Name} · 上次成功 {TrafficState.LocalTime(state?.Success)}" +
 +            (state?.Error == null ? "" : $"\n{state.Error}") + "\n点击打开加白详情";
 +#if WINDOWS
 +        QuotaOpen.ToolTip = tip;
@@ -1696,6 +1717,7 @@ index 0000000..899a20a
 +    private bool _setMinutes;
 +    private bool _overlay;
 +    private bool? _dark;
++    private bool _showAddresses;
 +    private bool _needsDetail;
 +    private WhitelistResult? _displayed;
 +    private readonly Dictionary<Guid, TextBlock> _icons = new();
@@ -1710,6 +1732,12 @@ index 0000000..899a20a
 +#if WINDOWS
 +        SourceInitialized += (_, _) => WindowsUtils.SetDarkBorder(this, ConfigTextHandler.Config.UiItem.CurrentTheme);
 +#endif
++        PrivacyButton.Click += (_, _) =>
++        {
++            _showAddresses = !_showAddresses;
++            _needsDetail = true;
++            Refresh();
++        };
 +        AutoBox.IsChecked = _service.Settings.Enabled;
 +        AutoBox.Click += (_, _) =>
 +        {
@@ -1723,6 +1751,7 @@ index 0000000..899a20a
 +            catch (Exception ex)
 +            {
 +                AutoBox.IsChecked = _service.Settings.Enabled;
++                Refresh();
 +                Notice.Text = Explain(ex);
 +            }
 +        };
@@ -1796,7 +1825,9 @@ index 0000000..899a20a
 +    private void Populate(Guid? id)
 +    {
 +        var entries = _service.Settings.Entries;
-+        _current = entries.FirstOrDefault(e => e.Id == id) ?? entries.FirstOrDefault();
++        var selectedEntry = entries.FirstOrDefault(e => e.Id == id) ?? entries.FirstOrDefault();
++        if (_current != selectedEntry) _showAddresses = false;
++        _current = selectedEntry;
 +        _displayed = null;
 +        _needsDetail = true;
 +        _confirmDelete = false;
@@ -1872,6 +1903,16 @@ index 0000000..899a20a
 +        var count = cfg.Entries.Count(e => _service.Result(e.Id)?.Confirmed == true);
 +        var all = count > 0 && count == cfg.Entries.Length;
 +        Summary.Text = cfg.Entries.Length == 0 ? "未配置" : !cfg.Enabled ? "自动已关" : $"{count} / {cfg.Entries.Length} 已加白";
++        AutoTrack.Background = Ink(cfg.Enabled ? "SwitchOn" : "SwitchOff");
++        if (AutoThumb.RenderTransform is not TranslateTransform thumb)
++        {
++            AutoThumb.HorizontalAlignment = HorizontalAlignment.Left;
++            AutoThumb.RenderTransform = thumb = new TranslateTransform();
++        }
++        thumb.X = cfg.Enabled ? 16 : 0;
++        AutoBadge.Background = Ink(cfg.Enabled ? "Mint" : "Tint");
++        AutoBadge.BorderBrush = Ink(cfg.Enabled ? "Green" : "Edge");
++        AutoLabel.Foreground = Ink(cfg.Enabled ? "Green" : "Blue");
 +        SummaryBadge.Background = Ink(all && cfg.Enabled ? "Mint" : "Bg");
 +        Summary.Foreground = Ink(all && cfg.Enabled ? "Green" : "Dim");
 +        QueryButton.IsEnabled = RunButton.IsEnabled = cfg.Entries.Length != 0 && !_manual && !_service.Busy;
@@ -1892,9 +1933,11 @@ index 0000000..899a20a
 +                result.Confirmed == false ? "未加白" : "未确认";
 +            StateBadge.Background = Ink(success ? "Mint" : result == null ? "Bg" : "Amber");
 +            EntryState.Foreground = Ink(success ? "Green" : result == null ? "Dim" : "Orange");
-+            Detail.Text = result?.Status ?? "可点击「查询状态」或「立即加白」。";
++            PrivacyLabel.Text = _showAddresses ? "隐藏 IP" : "显示 IP";
++            ShowPart(EyeSlash, _showAddresses);
++            Detail.Text = result?.DisplayStatus(_showAddresses) ?? "可点击「查询状态」或「立即加白」。";
 +            CheckedAt.Text = result == null ? "尚未检查" : $"上次检查  {result.Checked:HH:mm:ss}";
-+            ExitIp.Text = result?.Exit ?? "—";
++            ExitIp.Text = WhitelistResult.DisplayAddress(result?.Exit, _showAddresses);
 +            Occupied.Text = result?.Ranges is not { } rows ? "—" : result.Limit == null
 +                ? $"{rows.Length} 条" : $"{rows.Length} / {result.Limit}";
 +            Ranges.Children.Clear();
@@ -1939,7 +1982,7 @@ index 0000000..899a20a
 +        DockPanel.SetDock(slot, Dock.Right);
 +        row.Children.Add(slot);
 +        var inline = new StackPanel { Orientation = Orientation.Horizontal };
-+        inline.Children.Add(Label(range.Ip, 14));
++        inline.Children.Add(Label(WhitelistResult.DisplayAddress(range.Ip, _showAddresses), 14));
 +        if (WhitelistApi.Covers(range.Ip, exit) || _current!.IsPo0 && range.Ip.Split('.').Take(3)
 +                .SequenceEqual((exit ?? "").Split('.').Take(3)))
 +        {
@@ -2072,25 +2115,20 @@ index 0000000..899a20a
 +    }
 +}
 diff --git a/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml b/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml
-index af580f3..cae7bf4 100644
+index af580f3..0e6c3e9 100644
 --- a/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml
 +++ b/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml
-@@ -22,6 +22,29 @@
+@@ -22,6 +22,24 @@
          <DockPanel>
              <DockPanel Margin="{StaticResource Margin8}" DockPanel.Dock="Top">
                  <ContentControl x:Name="conTheme" DockPanel.Dock="Right" />
-+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,10,0">
-+                    <Button x:Name="WhitelistQuick" CornerRadius="7" Padding="8,5" MinHeight="34" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource WlBlue}" AutomationProperties.Name="加白管理">
-+                        <StackPanel Orientation="Horizontal">
-+                            <Path Data="M12 2 L20 5 V11 C20 16 16 19 12 22 C8 19 4 16 4 11 V5 Z M8 12 L11 15 L16 9" Stroke="{DynamicResource WlBlue}" VerticalAlignment="Center" Stretch="Uniform" Width="17" Height="18" StrokeThickness="1.6"/>
-+                            <TextBlock x:Name="WhitelistQuickLabel" Margin="6,0,0,0" Text="加白" VerticalAlignment="Center"/>
-+                        </StackPanel>
-+                    </Button>
-+                    <Border x:Name="QuotaBox" IsVisible="False" CornerRadius="9" BorderThickness="1" Padding="1" Margin="6,0,0,0">
-+                        <Button x:Name="QuotaOpen" CornerRadius="7" Padding="10,5" Background="Transparent" BorderThickness="0" MinHeight="32" AutomationProperties.Name="GGY 流量详情">
-+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-+                                <Path x:Name="QuotaIcon" StrokeThickness="1.7" Width="21" Height="18" VerticalAlignment="Center" Stretch="Uniform"
-+                                      Data="M7 19 C0 19 0 9 6 9 C9 1 19 4 19 10 C25 11 23 19 18 19 Z"/>
++                <Border DockPanel.Dock="Right" x:Name="QuotaBox" VerticalAlignment="Center" Margin="6,0,10,0" CornerRadius="9" BorderThickness="1">
++                    <Button x:Name="QuotaOpen" CornerRadius="8" Padding="10,5" Background="Transparent" BorderThickness="0" MinHeight="34" AutomationProperties.Name="加白与流量管理">
++                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
++                            <Path x:Name="QuotaIcon" Data="M12 2 L20 5 V11 C20 16 16 19 12 22 C8 19 4 16 4 11 V5 Z M8 12 L11 15 L16 9" VerticalAlignment="Center" Stretch="Uniform" Width="16" Height="18" StrokeThickness="1.6"/>
++                            <TextBlock x:Name="WhitelistQuickLabel" Margin="6,0,0,0" Text="加白" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
++                            <StackPanel x:Name="QuotaDetails" Orientation="Horizontal">
++                                <Border x:Name="QuotaDivider" Width="1" Height="15" Margin="10,0,2,0" VerticalAlignment="Center" Opacity="0.4"/>
 +                                <TextBlock x:Name="QuotaName" TextTrimming="CharacterEllipsis" MaxWidth="106" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="13"/>
 +                                <TextBlock x:Name="QuotaText" FontSize="15" FontWeight="SemiBold" Margin="7,0,0,0" VerticalAlignment="Center"/>
 +                                <Grid x:Name="QuotaMeter" VerticalAlignment="Center" Width="64" Height="5" Margin="10,0,0,0">
@@ -2099,13 +2137,13 @@ index af580f3..cae7bf4 100644
 +                                </Grid>
 +                                <TextBlock x:Name="QuotaTime" VerticalAlignment="Center" FontSize="12" Margin="8,0,0,0"/>
 +                            </StackPanel>
-+                        </Button>
-+                    </Border>
-+                </StackPanel>
++                        </StackPanel>
++                    </Button>
++                </Border>
                  <Menu Margin="{StaticResource Margin4}">
                      <MenuItem Header="{x:Static resx:ResUI.menuServers}">
                          <MenuItem
-@@ -67,6 +90,7 @@
+@@ -67,6 +85,7 @@
  
                      <MenuItem Header="{x:Static resx:ResUI.menuSetting}">
                          <MenuItem x:Name="menuOptionSetting" Header="{x:Static resx:ResUI.menuOptionSetting}" />
@@ -2129,10 +2167,10 @@ index be758d6..98e8388 100644
          btnNewUpdate.Click += MenuCheckUpdate_Click;
 diff --git a/v2rayN/v2rayN.Desktop/Views/WhitelistWindow.axaml b/v2rayN/v2rayN.Desktop/Views/WhitelistWindow.axaml
 new file mode 100644
-index 0000000..ff93a1f
+index 0000000..2c20aae
 --- /dev/null
 +++ b/v2rayN/v2rayN.Desktop/Views/WhitelistWindow.axaml
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,255 @@
 +<Window x:Class="v2rayN.Desktop.Views.WhitelistWindow"
 +    xmlns="https://github.com/avaloniaui"
 +    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -2157,11 +2195,24 @@ index 0000000..ff93a1f
 +                    </Border>
 +                </StackPanel>
 +                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-+                    <TextBlock Text="自动加白" VerticalAlignment="Center" Margin="0,0,9,0"/>
-+                    <ToggleSwitch x:Name="AutoBox" OnContent="" OffContent="" MinWidth="44" VerticalAlignment="Center" AutomationProperties.Name="自动加白"/>
-+                    <Border Background="{DynamicResource WlLine}" Width="1" Height="22" Margin="15,0"/>
 +                    <Button x:Name="QueryButton" Content="查询状态" Padding="15,5" MinHeight="34" HorizontalAlignment="Right" HorizontalContentAlignment="Center" CornerRadius="7" Background="{DynamicResource WlPaper}" Foreground="{DynamicResource WlInk}" BorderThickness="1" BorderBrush="{DynamicResource WlLine}" Margin="0"/>
 +                    <Button x:Name="RunButton" Content="立即加白" Padding="15,5" MinHeight="34" HorizontalAlignment="Right" HorizontalContentAlignment="Center" CornerRadius="7" Background="#1768DC" Foreground="White" BorderThickness="0" BorderBrush="{DynamicResource WlLine}" Margin="10,0,0,0"/>
++                    <Border Background="{DynamicResource WlLine}" Width="1" Height="22" Margin="14,0"/>
++                    <ToggleButton x:Name="AutoBox" Cursor="Hand" VerticalAlignment="Center" AutomationProperties.Name="自动加白">
++                        <ToggleButton.Template>
++                            <ControlTemplate TargetType="ToggleButton">
++                                <ContentPresenter Content="{TemplateBinding Content}"/>
++                            </ControlTemplate>
++                        </ToggleButton.Template>
++                        <Border x:Name="AutoBadge" CornerRadius="9" BorderThickness="1" Padding="12,0" MinHeight="38">
++                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
++                                <TextBlock x:Name="AutoLabel" Text="自动加白" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
++                                <Border x:Name="AutoTrack" CornerRadius="10" Width="36" Height="20" Padding="3" VerticalAlignment="Center">
++                                    <Ellipse x:Name="AutoThumb" Width="14" Height="14" Fill="White"/>
++                                </Border>
++                            </StackPanel>
++                        </Border>
++                    </ToggleButton>
 +                </StackPanel>
 +            </Grid>
 +        </Border>
@@ -2264,8 +2315,18 @@ index 0000000..ff93a1f
 +                            <Border BorderBrush="{DynamicResource WlLine}" Background="{DynamicResource WlPaper}" BorderThickness="1" CornerRadius="13" Padding="20,15,20,11">
 +                                <StackPanel>
 +                                    <DockPanel>
-+                                        <TextBlock DockPanel.Dock="Right" x:Name="CheckedAt" FontSize="12" Foreground="{DynamicResource WlDim}"/>
-+                                        <TextBlock Text="加白详情" FontSize="16" FontWeight="SemiBold"/>
++                                        <Button DockPanel.Dock="Right" x:Name="PrivacyButton" Padding="9,3" MinHeight="28" CornerRadius="8" Background="{DynamicResource WlTint}" Foreground="{DynamicResource WlBlue}" BorderThickness="0" Margin="12,0,0,0">
++                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
++                                                <Grid Width="17" Height="14" VerticalAlignment="Center" Margin="0,0,6,0">
++                                                    <Path Stroke="{DynamicResource WlBlue}" StrokeThickness="1.4" Data="M1,7 C5,0 12,0 16,7 C12,14 5,14 1,7 Z"/>
++                                                    <Ellipse Width="5" Height="5" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{DynamicResource WlBlue}"/>
++                                                    <Path x:Name="EyeSlash" Stroke="{DynamicResource WlBlue}" StrokeThickness="1.6" Data="M2,1 L15,13"/>
++                                                </Grid>
++                                                <TextBlock x:Name="PrivacyLabel" VerticalAlignment="Center" FontSize="12" Text="显示 IP"/>
++                                            </StackPanel>
++                                        </Button>
++                                        <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" x:Name="CheckedAt" FontSize="12" Foreground="{DynamicResource WlDim}"/>
++                                        <TextBlock Text="加白详情" VerticalAlignment="Center" FontSize="16" FontWeight="SemiBold"/>
 +                                    </DockPanel>
 +                                    <Grid Margin="0,14">
 +                                        <Grid.ColumnDefinitions>
@@ -2378,27 +2439,22 @@ index fb8d9ba..d3563d4 100644
 +    </ItemGroup>
  </Project>
 diff --git a/v2rayN/v2rayN.Windows/Views/MainWindow.xaml b/v2rayN/v2rayN.Windows/Views/MainWindow.xaml
-index c5403e4..5af87b6 100644
+index c5403e4..5da3002 100644
 --- a/v2rayN/v2rayN.Windows/Views/MainWindow.xaml
 +++ b/v2rayN/v2rayN.Windows/Views/MainWindow.xaml
-@@ -38,7 +38,31 @@
+@@ -38,7 +38,26 @@
          Style="{StaticResource MaterialDesignEmbeddedDialogHost}">
          <Grid>
              <DockPanel>
 -                <ToolBarTray DockPanel.Dock="Top">
-+                <DockPanel DockPanel.Dock="Top">
-+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,10,0">
-+                    <Button x:Name="WhitelistQuick" Style="{StaticResource MaterialDesignFlatButton}" Padding="8,5" MinHeight="34" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource WlBlue}" AutomationProperties.Name="加白管理">
-+                        <StackPanel Orientation="Horizontal">
-+                            <Path Data="M12 2 L20 5 V11 C20 16 16 19 12 22 C8 19 4 16 4 11 V5 Z M8 12 L11 15 L16 9" Stroke="{DynamicResource WlBlue}" VerticalAlignment="Center" Stretch="Uniform" Width="17" Height="18" StrokeThickness="1.6"/>
-+                            <TextBlock x:Name="WhitelistQuickLabel" Margin="6,0,0,0" Text="加白" VerticalAlignment="Center"/>
-+                        </StackPanel>
-+                    </Button>
-+                    <Border x:Name="QuotaBox" Visibility="Collapsed" CornerRadius="9" BorderThickness="1" Padding="1" Margin="6,0,0,0">
-+                        <Button x:Name="QuotaOpen" Style="{StaticResource MaterialDesignFlatButton}" Padding="10,5" Background="Transparent" BorderThickness="0" MinHeight="32" AutomationProperties.Name="GGY 流量详情">
-+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-+                                <Path x:Name="QuotaIcon" StrokeThickness="1.7" Width="21" Height="18" VerticalAlignment="Center" Stretch="Uniform"
-+                                      Data="M7 19 C0 19 0 9 6 9 C9 1 19 4 19 10 C25 11 23 19 18 19 Z"/>
++                <DockPanel DockPanel.Dock="Top" Background="{DynamicResource MaterialDesign.Brush.ToolBar.Background}">
++                <Border DockPanel.Dock="Right" x:Name="QuotaBox" VerticalAlignment="Center" Margin="6,0,10,0" CornerRadius="9" BorderThickness="1">
++                    <Button x:Name="QuotaOpen" Style="{StaticResource MaterialDesignFlatButton}" materialDesign:ButtonAssist.CornerRadius="8" Padding="10,5" Background="Transparent" BorderThickness="0" MinHeight="34" AutomationProperties.Name="加白与流量管理">
++                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
++                            <Path x:Name="QuotaIcon" Data="M12 2 L20 5 V11 C20 16 16 19 12 22 C8 19 4 16 4 11 V5 Z M8 12 L11 15 L16 9" VerticalAlignment="Center" Stretch="Uniform" Width="16" Height="18" StrokeThickness="1.6"/>
++                            <TextBlock x:Name="WhitelistQuickLabel" Margin="6,0,0,0" Text="加白" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
++                            <StackPanel x:Name="QuotaDetails" Orientation="Horizontal">
++                                <Border x:Name="QuotaDivider" Width="1" Height="15" Margin="10,0,2,0" VerticalAlignment="Center" Opacity="0.4"/>
 +                                <TextBlock x:Name="QuotaName" TextTrimming="CharacterEllipsis" MaxWidth="106" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="13"/>
 +                                <TextBlock x:Name="QuotaText" FontSize="15" FontWeight="SemiBold" Margin="7,0,0,0" VerticalAlignment="Center"/>
 +                                <Grid x:Name="QuotaMeter" VerticalAlignment="Center" Width="64" Height="5" Margin="10,0,0,0">
@@ -2407,14 +2463,14 @@ index c5403e4..5af87b6 100644
 +                                </Grid>
 +                                <TextBlock x:Name="QuotaTime" VerticalAlignment="Center" FontSize="12" Margin="8,0,0,0"/>
 +                            </StackPanel>
-+                        </Button>
-+                    </Border>
-+                </StackPanel>
++                        </StackPanel>
++                    </Button>
++                </Border>
 +                <ToolBarTray>
                      <ToolBar
                          HorizontalAlignment="Center"
                          VerticalAlignment="Center"
-@@ -195,6 +219,7 @@
+@@ -195,6 +214,7 @@
                                      x:Name="menuOptionSetting"
                                      Height="{StaticResource MenuItemHeight}"
                                      Header="{x:Static resx:ResUI.menuOptionSetting}" />
@@ -2422,7 +2478,7 @@ index c5403e4..5af87b6 100644
                                  <MenuItem
                                      x:Name="menuRoutingSetting"
                                      Height="{StaticResource MenuItemHeight}"
-@@ -336,6 +361,7 @@
+@@ -336,6 +356,7 @@
                              Visibility="Hidden" />
                      </ToolBar>
                  </ToolBarTray>
@@ -2446,10 +2502,10 @@ index 499ec5f..063ee38 100644
          menuCheckUpdate.Click += MenuCheckUpdate_Click;
 diff --git a/v2rayN/v2rayN.Windows/Views/WhitelistWindow.xaml b/v2rayN/v2rayN.Windows/Views/WhitelistWindow.xaml
 new file mode 100644
-index 0000000..db54e2c
+index 0000000..ecde621
 --- /dev/null
 +++ b/v2rayN/v2rayN.Windows/Views/WhitelistWindow.xaml
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,256 @@
 +<Window x:Class="v2rayN.Views.WhitelistWindow"
 +    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 +    xmlns:md="http://materialdesigninxaml.net/winfx/xaml/themes"
@@ -2475,11 +2531,24 @@ index 0000000..db54e2c
 +                    </Border>
 +                </StackPanel>
 +                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-+                    <TextBlock Text="自动加白" VerticalAlignment="Center" Margin="0,0,9,0"/>
-+                    <ToggleButton x:Name="AutoBox" VerticalAlignment="Center" AutomationProperties.Name="自动加白"/>
-+                    <Border Background="{DynamicResource WlLine}" Width="1" Height="22" Margin="15,0"/>
 +                    <Button x:Name="QueryButton" Content="查询状态" Padding="15,5" MinHeight="34" HorizontalAlignment="Right" HorizontalContentAlignment="Center" Style="{StaticResource MaterialDesignFlatButton}" md:ButtonAssist.CornerRadius="7" Background="{DynamicResource WlPaper}" Foreground="{DynamicResource WlInk}" BorderThickness="1" BorderBrush="{DynamicResource WlLine}" Margin="0"/>
 +                    <Button x:Name="RunButton" Content="立即加白" Padding="15,5" MinHeight="34" HorizontalAlignment="Right" HorizontalContentAlignment="Center" Style="{StaticResource MaterialDesignFlatButton}" md:ButtonAssist.CornerRadius="7" Background="#1768DC" Foreground="White" BorderThickness="0" BorderBrush="{DynamicResource WlLine}" Margin="10,0,0,0"/>
++                    <Border Background="{DynamicResource WlLine}" Width="1" Height="22" Margin="14,0"/>
++                    <ToggleButton x:Name="AutoBox" Style="{x:Null}" Cursor="Hand" VerticalAlignment="Center" AutomationProperties.Name="自动加白">
++                        <ToggleButton.Template>
++                            <ControlTemplate TargetType="ToggleButton">
++                                <ContentPresenter Content="{TemplateBinding Content}"/>
++                            </ControlTemplate>
++                        </ToggleButton.Template>
++                        <Border x:Name="AutoBadge" CornerRadius="9" BorderThickness="1" Padding="12,0" MinHeight="38">
++                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
++                                <TextBlock x:Name="AutoLabel" Text="自动加白" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
++                                <Border x:Name="AutoTrack" CornerRadius="10" Width="36" Height="20" Padding="3" VerticalAlignment="Center">
++                                    <Ellipse x:Name="AutoThumb" Width="14" Height="14" Fill="White"/>
++                                </Border>
++                            </StackPanel>
++                        </Border>
++                    </ToggleButton>
 +                </StackPanel>
 +            </Grid>
 +        </Border>
@@ -2582,8 +2651,18 @@ index 0000000..db54e2c
 +                            <Border BorderBrush="{DynamicResource WlLine}" Background="{DynamicResource WlPaper}" BorderThickness="1" CornerRadius="13" Padding="20,15,20,11">
 +                                <StackPanel>
 +                                    <DockPanel>
-+                                        <TextBlock DockPanel.Dock="Right" x:Name="CheckedAt" FontSize="12" Foreground="{DynamicResource WlDim}"/>
-+                                        <TextBlock Text="加白详情" FontSize="16" FontWeight="SemiBold"/>
++                                        <Button DockPanel.Dock="Right" x:Name="PrivacyButton" Padding="9,3" MinHeight="28" Style="{StaticResource MaterialDesignFlatButton}" md:ButtonAssist.CornerRadius="8" Background="{DynamicResource WlTint}" Foreground="{DynamicResource WlBlue}" BorderThickness="0" Margin="12,0,0,0">
++                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
++                                                <Grid Width="17" Height="14" VerticalAlignment="Center" Margin="0,0,6,0">
++                                                    <Path Stroke="{DynamicResource WlBlue}" StrokeThickness="1.4" Data="M1,7 C5,0 12,0 16,7 C12,14 5,14 1,7 Z"/>
++                                                    <Ellipse Width="5" Height="5" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{DynamicResource WlBlue}"/>
++                                                    <Path x:Name="EyeSlash" Stroke="{DynamicResource WlBlue}" StrokeThickness="1.6" Data="M2,1 L15,13"/>
++                                                </Grid>
++                                                <TextBlock x:Name="PrivacyLabel" VerticalAlignment="Center" FontSize="12" Text="显示 IP"/>
++                                            </StackPanel>
++                                        </Button>
++                                        <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" x:Name="CheckedAt" FontSize="12" Foreground="{DynamicResource WlDim}"/>
++                                        <TextBlock Text="加白详情" VerticalAlignment="Center" FontSize="16" FontWeight="SemiBold"/>
 +                                    </DockPanel>
 +                                    <Grid Margin="0,14">
 +                                        <Grid.ColumnDefinitions>
